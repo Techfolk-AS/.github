@@ -19,4 +19,4 @@ jobs:
           sudo mv gitleaks /usr/local/bin/
 
       - name: Run Gitleaks
-        run: gitleaks detect --source . --verbose --exit-code 1
+        run: gitleaks detect --source . --verbose --redact=100 --exit-code 1
