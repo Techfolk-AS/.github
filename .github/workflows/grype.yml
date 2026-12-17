@@ -154,3 +154,56 @@ jobs:
           payload: |
             channel: ${{ secrets.SLACK_CHANNEL_ID }}
             text: "${{ steps.msg.outputs.text }}"
+
+  notify-recovery:
+    name: Notify on recovery
+    needs: [list-repos, scan]
+    if: success()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Check previous scan
+        id: recovery
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { data: current } = await github.rest.actions.getWorkflowRun({
+              ...context.repo,
+              run_id: context.runId,
+            });
+            let previous;
+            if (current.run_attempt > 1) {
+              // A successful rerun must also recover a failed attempt of this run.
+              const { data } = await github.rest.actions.getWorkflowRunAttempt({
+                ...context.repo,
+                run_id: context.runId,
+                attempt_number: current.run_attempt - 1,
+              });
+              previous = data;
+            } else {
+              for await (const { data } of github.paginate.iterator(
+                github.rest.actions.listWorkflowRuns,
+                {
+                  ...context.repo,
+                  workflow_id: current.workflow_id,
+                  branch: current.head_branch,
+                  status: 'completed',
+                  per_page: 100,
+                },
+              )) {
+                previous = data.workflow_runs.find(run => run.run_number < current.run_number);
+                if (previous) break;
+              }
+            }
+            core.setOutput('recovered', previous?.conclusion === 'failure');
+
+      - name: Send recovery notification
+        if: steps.recovery.outputs.recovered == 'true'
+        uses: slackapi/slack-github-action@v3
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          payload: |
+            channel: ${{ secrets.SLACK_CHANNEL_ID }}
+            text: ":white_check_mark: *Alle sårbarheter er utbedret*\n<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|Se Grype-kjøringen>"

@@ -222,6 +222,11 @@ Add them at the org level: **Settings > Secrets and variables > Actions > New or
 
 The Slack app bot must be invited to the alerts channel (`/invite @botname`). When any scheduled scan fails, a notification is sent to the channel.
 
+The Grype scan also sends **«Alle sårbarheter er utbedret»** on the first successful
+run after a failure on the same branch, including a successful rerun of a failed
+attempt. Consecutive successful runs do not send notifications. Recovery means
+Grype found no fixable high/critical vulnerabilities across the scanned repositories.
+
 ### PR scans
 
 No additional secrets needed — each repo's `GITHUB_TOKEN` is sufficient since the caller workflow checks out its own code.
