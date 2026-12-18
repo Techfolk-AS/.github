@@ -9,10 +9,20 @@ const recovery = workflow.jobs["notify-recovery"];
 const script = recovery.steps.find((step: { id?: string }) => step.id === "recovery").with.script;
 const execute = new Function("github", "context", "core", `return (async () => {\n${script}\n})()`);
 
-type Run = { run_number: number; conclusion: string };
-const run = (number: number, conclusion: string): Run => ({ run_number: number, conclusion });
+type Run = { id: number; run_number: number; run_attempt: number; conclusion: string };
+const run = (number: number, conclusion: string): Run => ({
+  id: number + 90,
+  run_number: number,
+  run_attempt: 1,
+  conclusion,
+});
 
-async function checkRecovery(pages: readonly (readonly Run[])[], attempt = 1, previousAttempt = "failure") {
+async function checkRecovery(
+  pages: readonly (readonly Run[])[],
+  attempt = 1,
+  previousAttempt = "failure",
+  previousJobs = [{ name: "Scan: techbox", conclusion: "failure" }],
+) {
   const outputs: Record<string, unknown> = {};
   const getWorkflowRun = mock(async () => ({ data: {
     workflow_id: 42,
@@ -20,21 +30,26 @@ async function checkRecovery(pages: readonly (readonly Run[])[], attempt = 1, pr
     run_number: 10,
     run_attempt: attempt,
   } }));
-  const getWorkflowRunAttempt = mock(async () => ({ data: { conclusion: previousAttempt } }));
+  const getWorkflowRunAttempt = mock(async () => ({ data: {
+    ...run(10, previousAttempt),
+    run_attempt: attempt - 1,
+  } }));
   const listWorkflowRuns = mock();
+  const listJobsForWorkflowRunAttempt = mock();
   const iterator = mock(async function* () {
-    for (const workflow_runs of pages) yield { data: { workflow_runs } };
+    for (const data of pages) yield { data };
   });
+  const paginate = Object.assign(mock(async () => previousJobs), { iterator });
   await execute({
-    rest: { actions: { getWorkflowRun, getWorkflowRunAttempt, listWorkflowRuns } },
-    paginate: { iterator },
+    rest: { actions: { getWorkflowRun, getWorkflowRunAttempt, listWorkflowRuns, listJobsForWorkflowRunAttempt } },
+    paginate,
   }, {
     repo: { owner: "Techfolk-AS", repo: ".github" },
     runId: 100,
   }, {
     setOutput: (name: string, value: unknown) => { outputs[name] = value; },
   });
-  return { outputs, getWorkflowRunAttempt, listWorkflowRuns, iterator };
+  return { outputs, getWorkflowRunAttempt, listWorkflowRuns, listJobsForWorkflowRunAttempt, iterator, paginate };
 }
 
 test.each([
@@ -58,6 +73,9 @@ test("checks the same workflow and branch, ignoring newer runs and paginating", 
     owner: "Techfolk-AS", repo: ".github", workflow_id: 42,
     branch: "main", status: "completed", per_page: 100,
   });
+  expect(result.paginate).toHaveBeenCalledWith(result.listJobsForWorkflowRunAttempt, {
+    owner: "Techfolk-AS", repo: ".github", run_id: 99, attempt_number: 1, per_page: 100,
+  });
 });
 
 test.each(["failure", "success", "cancelled"])("rerun after a %s attempt", async (previous) => {
@@ -67,6 +85,26 @@ test.each(["failure", "success", "cancelled"])("rerun after a %s attempt", async
     owner: "Techfolk-AS", repo: ".github", run_id: 100, attempt_number: 2,
   });
   expect(result.iterator).not.toHaveBeenCalled();
+  if (previous === "failure") {
+    expect(result.paginate).toHaveBeenCalledWith(result.listJobsForWorkflowRunAttempt, {
+      owner: "Techfolk-AS", repo: ".github", run_id: 100, attempt_number: 2, per_page: 100,
+    });
+  }
+});
+
+test.each([1, 2])("notification-only failure does not trigger recovery on attempt %i", async (attempt) => {
+  const { outputs } = await checkRecovery([[run(9, "failure")]], attempt, "failure", [
+    { name: "Scan: techbox", conclusion: "success" },
+    { name: "Notify on recovery", conclusion: "failure" },
+  ]);
+  expect(outputs.recovered).toBe(false);
+});
+
+test("recovery also covers a previous failure to list repositories", async () => {
+  const { outputs } = await checkRecovery([[run(9, "failure")]], 1, "failure", [
+    { name: "List org repos", conclusion: "failure" },
+  ]);
+  expect(outputs.recovered).toBe(true);
 });
 
 test("a history API error fails the check without reporting recovery", async () => {
