@@ -192,11 +192,23 @@ jobs:
                   per_page: 100,
                 },
               )) {
-                previous = data.workflow_runs.find(run => run.run_number < current.run_number);
+                previous = data.find(run => run.run_number < current.run_number);
                 if (previous) break;
               }
             }
-            core.setOutput('recovered', previous?.conclusion === 'failure');
+            if (previous?.conclusion !== 'failure') {
+              core.setOutput('recovered', false);
+              return;
+            }
+            // A failure in the notification itself does not mean the scan failed.
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+              ...context.repo,
+              run_id: previous.id,
+              attempt_number: previous.run_attempt,
+              per_page: 100,
+            });
+            core.setOutput('recovered', jobs.some(job => job.conclusion === 'failure' &&
+              (job.name === 'List org repos' || job.name.startsWith('Scan: '))));
 
       - name: Send recovery notification
         if: steps.recovery.outputs.recovered == 'true'
